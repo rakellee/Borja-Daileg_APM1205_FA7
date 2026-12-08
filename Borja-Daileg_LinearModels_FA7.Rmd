@@ -1,0 +1,1018 @@
+---
+output:
+  pdf_document:
+    toc: false
+    number_sections: true
+    fig_caption: true
+    highlight: tango
+  html_document:
+    toc: false
+    df_print: paged
+header-includes:
+- \usepackage{booktabs}
+- \usepackage{amsmath}
+- \usepackage{float}
+- \usepackage{geometry}
+- \geometry{margin=1in}
+---
+
+\begin{titlepage}
+    \centering
+    \vspace*{3.0cm}
+    
+    {\Huge \bfseries APM1205 -- Linear Models \par}
+    \vspace{0.8cm}
+    {\huge \bfseries Formative Assessment 7 \par}
+    \vspace{0.5cm}
+    {\LARGE \bfseries Model Selection, Averaging, and Validation \par}
+    
+    \vspace{5.0cm}
+    
+    {\large \bfseries Submitted by: \par}
+    \vspace{0.3cm}
+    {\Large Borja, Rachelle Erika D. \par}
+    {\Large Daileg, Kristine Arllaine S. \par}
+    
+    \vfill
+    
+    {\large \bfseries Date: December 8, 2026 \par}
+    \vspace*{2.0cm}
+\end{titlepage}
+
+\newpage
+\pagenumbering{roman}
+\setcounter{page}{2}
+
+\tableofcontents
+
+\newpage
+\pagenumbering{arabic}
+\setcounter{page}{3}
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(warning = FALSE, message = FALSE, fig.pos = "H")
+```
+
+# Dataset Preparation and Initial Model Specification
+
+## Dataset Description and Source
+
+This study analyzes the **Concrete Compressive Strength Dataset** obtained from the **UCI Machine Learning Repository** (Yeh, 1998; DOI: `10.24432/C5PK67`; available at the [UCI Repository](https://archive.ics.uci.edu/dataset/165/concrete+compressive+strength)). Compiled by Prof. I-Cheng Yeh to study high-performance concrete, the dataset contains **1,030 complete observations** with no missing values, **eight quantitative explanatory variables**, and **one continuous response variable**.
+
+The response variable is **Concrete Compressive Strength** (`Strength`, measured in megapascals, MPa). The eight quantitative explanatory variables represent concrete mixture ingredients (measured in $\text{kg/m}^3$) and curing age (measured in days): **Cement**, **Blast Furnace Slag** (`Slag`), **Fly Ash** (`FlyAsh`), **Water**, **Superplasticizer**, **Coarse Aggregate** (`CoarseAgg`), **Fine Aggregate** (`FineAgg`), and **Age**.
+
+## Loading the Dataset and Pre-Selection Sample Split
+
+To protect confirmatory inference from post-selection (data-snooping) bias in Section 6, the dataset is **randomly partitioned prior to any model fitting or variable selection** into two equal and disjoint subsamples using a fixed random seed (`set.seed(1205)`):
+
+- **Training / Exploratory Subsample ($n_{\text{train}} = 515$, 50%):** Used exclusively for Sections 1 through 5 (exploratory plots, full model estimation, model selection criteria, exhaustive all-subsets regression, Bayesian Model Averaging, and cross-validation).
+- **Validation / Confirmatory Subsample ($n_{\text{val}} = 515$, 50%):** Kept strictly untouched—without inspecting its summary statistics or distributions—until Section 6, where the finalized and locked regression model is refitted once for unbiased confirmatory inference.
+
+```{r load-data-prep, message=FALSE, warning=FALSE}
+# Load required libraries
+library(tidyverse)
+library(readxl)
+library(knitr)
+
+# Helper for clean p-value formatting
+fmt_p <- function(p) {
+  ifelse(p < 0.0001, "< 0.0001", sprintf("%.4f", p))
+}
+
+# Check for local dataset in data/ (or Downloads/FA7/data/) first; download from UCI only if missing
+dataset_candidates <- c(
+  file.path("data", "Concrete_Compressive_Strength_Dataset.xlsx"),
+  file.path(path.expand("~"), "Downloads", "FA7", "data", "Concrete_Compressive_Strength_Dataset.xlsx")
+)
+local_xlsx <- dataset_candidates[file.exists(dataset_candidates)][1]
+
+if (!is.na(local_xlsx)) {
+  sheets <- excel_sheets(local_xlsx)
+  target_sheet <- if ("Full_Dataset" %in% sheets) "Full_Dataset" else 1
+  raw_df <- read_excel(local_xlsx, sheet = target_sheet)
+  concrete <- as.data.frame(raw_df)[, 1:9]
+} else {
+  uci_zip_url <- paste0(
+    "https://", "archive.ics.uci.edu",
+    "/static/public/165/concrete+compressive+strength.zip"
+  )
+  zip_temp <- tempfile(fileext = ".zip")
+  tmp_dir  <- tempdir()
+  download.file(uci_zip_url, destfile = zip_temp, mode = "wb", quiet = TRUE)
+  unzip(zip_temp, files = "Concrete_Data.xls", exdir = tmp_dir)
+  raw_df <- read_excel(file.path(tmp_dir, "Concrete_Data.xls"))
+  unlink(c(zip_temp, file.path(tmp_dir, "Concrete_Data.xls")))
+  concrete <- as.data.frame(raw_df)[, 1:9]
+}
+
+# Standardize concise, clean column names regardless of source
+colnames(concrete) <- c(
+  "Cement", "Slag", "FlyAsh", "Water",
+  "Superplasticizer", "CoarseAgg", "FineAgg", "Age", "Strength"
+)
+
+# Predictor names and compact abbreviations (for wide comparison tables)
+predictors <- c(
+  "Cement", "Slag", "FlyAsh", "Water",
+  "Superplasticizer", "CoarseAgg", "FineAgg", "Age"
+)
+pred_abbr <- c(
+  Cement = "Cem", Slag = "Slag", FlyAsh = "FA", Water = "Wat",
+  Superplasticizer = "SP", CoarseAgg = "CA", FineAgg = "FAg", Age = "Age"
+)
+
+# Pre-selection 50/50 random split (fixed seed = 1205 for reproducibility)
+set.seed(1205)
+n_total   <- nrow(concrete)
+train_idx <- sample(seq_len(n_total), size = floor(0.5 * n_total), replace = FALSE)
+
+train_data <- concrete[train_idx, ]
+val_data   <- concrete[-train_idx, ]
+n_train    <- nrow(train_data)
+n_val      <- nrow(val_data)
+```
+
+```{r table-model-components}
+model_components <- data.frame(
+  Code = c(
+    "Strength (Y)", "Cement (X1)", "Slag (X2)", "FlyAsh (X3)",
+    "Water (X4)", "Superplasticizer (X5)", "CoarseAgg (X6)",
+    "FineAgg (X7)", "Age (X8)"
+  ),
+  Original = c(
+    "Concrete compressive strength", "Cement (component 1)",
+    "Blast Furnace Slag (component 2)", "Fly Ash (component 3)",
+    "Water (component 4)", "Superplasticizer (component 5)",
+    "Coarse Aggregate (component 6)", "Fine Aggregate (component 7)",
+    "Age"
+  ),
+  Role  = c("Response", rep("Explanatory", 8)),
+  Units = c("MPa", rep("kg/m^3", 7), "Days (1--365)")
+)
+
+knitr::kable(
+  model_components,
+  booktabs = TRUE,
+  row.names = FALSE,
+  align = c("l", "l", "l", "l"),
+  col.names = c("Variable (Code)", "Original UCI Name", "Role", "Units"),
+  caption = "Variables Included in the Concrete Compressive Strength Dataset (N = 1,030)"
+)
+```
+
+```{r table-descriptive-stats}
+desc_stats <- train_data %>%
+  pivot_longer(everything(), names_to = "Variable", values_to = "Value") %>%
+  group_by(Variable) %>%
+  summarise(
+    Missing = sum(is.na(Value)),
+    Mean    = mean(Value),
+    SD      = sd(Value),
+    Min     = min(Value),
+    Median  = median(Value),
+    Max     = max(Value),
+    .groups = "drop"
+  ) %>%
+  mutate(Variable = factor(Variable, levels = colnames(concrete))) %>%
+  arrange(Variable)
+
+knitr::kable(
+  desc_stats,
+  digits = 2,
+  booktabs = TRUE,
+  row.names = FALSE,
+  align = c("l", "c", "r", "r", "r", "r", "r"),
+  col.names = c("Variable", "Missing", "Mean", "SD", "Min", "Median", "Max"),
+  caption = "Descriptive Statistics of All Nine Variables (Training Subsample, n = 515)"
+)
+```
+
+```{r table-split-summary}
+split_summary <- data.frame(
+  Subsample = c("Training / Exploratory", "Validation / Confirmatory", "Total"),
+  Count     = c(n_train, n_val, n_total),
+  Percent   = sprintf("%.1f%%", c(n_train, n_val, n_total) / n_total * 100),
+  Status    = c("Used in Sections 1--5", "Untouched until Section 6", "Complete UCI Dataset")
+)
+
+knitr::kable(
+  split_summary,
+  booktabs = TRUE,
+  row.names = FALSE,
+  align = c("l", "c", "c", "l"),
+  col.names = c("Subsample", "n", "Proportion", "Role in Analysis"),
+  caption = "Pre-Selection Random Sample Split Summary (Seed = 1205)"
+)
+```
+
+## Exploratory Relationships Across All Eight Predictors
+
+To inspect how all eight explanatory variables relate to `Strength` and to one another before modeling, we examine both pairwise scatterplots (with OLS and LOESS trend curves) and the correlation matrix strictly on the training subsample ($n = 515$).
+
+```{r eda-scatter-all, fig.width=7.5, fig.height=5.4, fig.cap="Compressive Strength vs. All Eight Explanatory Variables (Training Subsample)"}
+train_long <- train_data %>%
+  pivot_longer(cols = all_of(predictors), names_to = "Predictor", values_to = "Value") %>%
+  mutate(Predictor = factor(Predictor, levels = predictors))
+
+ggplot(train_long, aes(x = Value, y = Strength)) +
+  geom_point(alpha = 0.35, size = 1.1, color = "#2c7bb6") +
+  geom_smooth(method = "lm", formula = y ~ x, se = FALSE, color = "#d7191c", linewidth = 0.8) +
+  geom_smooth(method = "loess", formula = y ~ x, se = FALSE, color = "#1b9e77", linetype = "dashed", linewidth = 0.8) +
+  facet_wrap(~ Predictor, scales = "free_x", ncol = 4) +
+  theme_minimal(base_size = 10) +
+  labs(
+    title = "Strength vs. Each Explanatory Variable (Red: Linear Fit; Green Dashed: LOESS)",
+    x = "Predictor Value",
+    y = "Compressive Strength (MPa)"
+  )
+```
+
+```{r corr-heatmap, fig.width=7.5, fig.height=5.0, fig.cap="Pairwise Pearson Correlation Matrix of Concrete Variables (Training Subsample)"}
+cor_mat <- cor(train_data)
+cor_df  <- as.data.frame(as.table(cor_mat))
+colnames(cor_df) <- c("Var1", "Var2", "Correlation")
+
+ggplot(cor_df, aes(x = Var1, y = Var2, fill = Correlation)) +
+  geom_tile(color = "white") +
+  geom_text(aes(label = sprintf("%.2f", Correlation)), size = 3.0) +
+  scale_fill_gradient2(
+    low = "#2c7bb6", mid = "white", high = "#d7191c",
+    midpoint = 0, limits = c(-1, 1)
+  ) +
+  theme_minimal() +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    axis.title  = element_blank()
+  ) +
+  labs(fill = "r", title = "Correlation Matrix of Concrete Mixture Variables (Training Subsample)")
+```
+
+The dataset contains `r n_total` observations with `r sum(is.na(concrete))` missing values. Examining all eight explanatory variables on the training subsample ($n = `r n_train`$) reveals two key patterns that inform subsequent regression modeling:
+
+1. **Bivariate Trends and Potential Nonlinearity:** `Cement` and `Superplasticizer` exhibit clear positive associations with `Strength`, while `Water` exhibits a negative association. `Slag`, `FlyAsh`, `CoarseAgg`, and `FineAgg` display weaker bivariate linear trends and noticeable zero-inflation for `Slag`, `FlyAsh`, and `Superplasticizer` (which are optional admixtures). Most notably, the LOESS curve for `Age` rises sharply at early curing ages (1--28 days) before flattening out at 90--365 days, indicating concavity that a purely linear main-effect model can only approximate.
+2. **Compositional Multicollinearity:** Because all concrete ingredients compete for a fixed $1\text{ m}^3$ mixture volume, several predictors are moderately correlated (for example, `Water` vs. `Superplasticizer` at $r = `r sprintf("%.2f", cor_mat["Water", "Superplasticizer"])`$, and `Water` vs. `FineAgg` at $r = `r sprintf("%.2f", cor_mat["Water", "FineAgg"])`$). This correlation structure motivates formal subset selection rather than relying on naive bivariate plots or individual $p$-values alone.
+
+## Full Multiple Linear Regression Model Specification
+
+The full multiple linear regression model incorporating all eight explanatory variables is specified on the training subsample as:
+
+$$\text{Strength}_i = \beta_0 + \beta_1 \text{Cement}_i + \beta_2 \text{Slag}_i + \beta_3 \text{FlyAsh}_i + \beta_4 \text{Water}_i + \beta_5 \text{Superplasticizer}_i + \beta_6 \text{CoarseAgg}_i + \beta_7 \text{FineAgg}_i + \beta_8 \text{Age}_i + \varepsilon_i$$
+
+where $\varepsilon_i \stackrel{\text{i.i.d.}}{\sim} \mathcal{N}(0, \sigma^2)$ for $i = 1, \dots, 515$.
+
+```{r full-model}
+full_model <- lm(
+  Strength ~ Cement + Slag + FlyAsh + Water +
+    Superplasticizer + CoarseAgg + FineAgg + Age,
+  data = train_data
+)
+
+full_sum  <- summary(full_model)
+full_coef <- coef(full_sum)
+f_full    <- full_sum$fstatistic
+p_full    <- pf(f_full[1], f_full[2], f_full[3], lower.tail = FALSE)
+
+# Dynamic lists so narrative always matches exact R output
+full_pred_rows    <- full_coef[-1, , drop = FALSE]
+sig_full_preds    <- rownames(full_pred_rows)[full_pred_rows[, 4] < 0.05]
+nonsig_full_preds <- rownames(full_pred_rows)[full_pred_rows[, 4] >= 0.05]
+pos_full_preds    <- rownames(full_pred_rows)[full_pred_rows[, 1] > 0]
+neg_full_preds    <- rownames(full_pred_rows)[full_pred_rows[, 1] < 0]
+
+full_coef_tbl <- data.frame(
+  Term      = rownames(full_coef),
+  Estimate  = round(full_coef[, 1], 4),
+  Std_Error = round(full_coef[, 2], 4),
+  t_value   = round(full_coef[, 3], 3),
+  p_value   = fmt_p(full_coef[, 4])
+)
+
+knitr::kable(
+  full_coef_tbl,
+  booktabs = TRUE,
+  row.names = FALSE,
+  align = c("l", "r", "r", "r", "r"),
+  col.names = c("Term", "Estimate", "Std. Error", "t-value", "p-value"),
+  caption = "OLS Parameter Estimates for the Full Model (Training Subsample, n = 515)"
+)
+
+full_fit_tbl <- data.frame(
+  Metric = c(
+    "Multiple R-squared",
+    "Adjusted R-squared",
+    "Residual Standard Error (MPa)",
+    "Residual Degrees of Freedom",
+    "Overall F-statistic",
+    "Overall F p-value"
+  ),
+  Value = c(
+    sprintf("%.4f", full_sum$r.squared),
+    sprintf("%.4f", full_sum$adj.r.squared),
+    sprintf("%.4f", full_sum$sigma),
+    sprintf("%d", full_sum$df[2]),
+    sprintf("%.2f (df1 = %d, df2 = %d)", f_full[1], f_full[2], f_full[3]),
+    fmt_p(p_full)
+  )
+)
+
+knitr::kable(
+  full_fit_tbl,
+  booktabs = TRUE,
+  row.names = FALSE,
+  align = c("l", "r"),
+  col.names = c("Goodness-of-Fit Metric", "Value"),
+  caption = "Overall Fit Summary of the Full Multiple Linear Regression Model"
+)
+```
+
+On the training subsample ($n = `r n_train`$), the full model is globally significant ($F(`r f_full[2]`, `r f_full[3]`) = `r sprintf("%.2f", f_full[1])`$, $p `r ifelse(p_full < 0.0001, "< 0.0001", paste("=", sprintf("%.4f", p_full)))`$) and explains **`r sprintf("%.2f%%", 100 * full_sum$r.squared)`** of the variance in concrete compressive strength ($R^2 = `r sprintf("%.4f", full_sum$r.squared)`$, Adjusted $R^2 = `r sprintf("%.4f", full_sum$adj.r.squared)`$, RSE $= `r sprintf("%.4f", full_sum$sigma)`\text{ MPa}$).
+
+Holding all other mixture components constant, the estimated marginal effects are positive for **`r paste(pos_full_preds, collapse = ", ")`** and negative for **`r paste(neg_full_preds, collapse = ", ")`**. At the $\alpha = 0.05$ significance level, **`r paste(sig_full_preds, collapse = ", ")`** are individually statistically significant, whereas **`r ifelse(length(nonsig_full_preds) > 0, paste(nonsig_full_preds, collapse = ", "), "none")`** do not reach individual significance. Because compositional multicollinearity can inflate standard errors and mask or destabilize marginal effects, we proceed to formal model selection.
+
+# Comparison of Model Selection Criteria
+
+## Purpose and Selection Direction of Each Criterion
+
+Using the full model as the starting specification on the training subsample ($n = 515$), we compare all candidate linear models across five selection criteria. Let $k \in \{0, 1, \dots, 8\}$ denote the number of included predictors, $p = k + 1$ the number of regression coefficients (including the intercept), $K = k + 2$ the total number of estimated parameters in the Gaussian log-likelihood (regression coefficients plus $\sigma^2$, matching R's `AIC()` and `BIC()` convention), and $\hat{\sigma}^2_{\text{full}} = \text{RSS}_{\text{full}} / (n - 9)$ the unbiased error variance estimate from the full model.
+
+1. **Adjusted $R^2$ (Maximize):**
+   $$R^2_{\text{adj}} = 1 - \frac{\text{RSS}_m / (n - p)}{\text{TSS} / (n - 1)}$$
+   *Purpose:* Adjusts ordinary $R^2$ for residual degrees of freedom so that adding a predictor improves $R^2_{\text{adj}}$ only if its partial $F$-statistic exceeds $1$.
+2. **Mallows' $C_p$ (Minimize; verify $C_p \approx p$ for low bias):**
+   $$C_p = \frac{\text{RSS}_m}{\hat{\sigma}^2_{\text{full}}} - (n - 2p)$$
+   *Purpose:* Estimates standardized total mean squared prediction error, balancing omitted-variable bias against estimation variance. Submodels with small $C_p$ and $C_p \approx p$ achieve low bias with lower variance than the full model (which trivially satisfies $C_p = p = 9$).
+3. **Akaike Information Criterion --- AIC (Minimize):**
+   $$\text{AIC} = -2\ell(\hat{\theta}) + 2K$$
+   *Purpose:* Targets predictive accuracy by estimating expected Kullback--Leibler divergence from the true distribution, penalizing each additional parameter by $2$.
+4. **Corrected AIC --- $\text{AIC}_c$ (Minimize):**
+   $$\text{AIC}_c = \text{AIC} + \frac{2K(K + 1)}{n - K - 1}$$
+   *Purpose:* Applies a second-order finite-sample bias correction to AIC to guard against overfitting when $n/K$ is small, converging to AIC as $n \to \infty$.
+5. **Bayesian Information Criterion --- BIC (Minimize):**
+   $$\text{BIC} = -2\ell(\hat{\theta}) + K \ln(n)$$
+   *Purpose:* Derived from a Laplace approximation to the marginal likelihood, BIC imposes a substantially stricter complexity penalty ($\ln(515) \approx 6.24$ per parameter vs. $2$ for AIC), favoring parsimonious specifications and achieving asymptotic model selection consistency.
+
+## Exhaustive Computation and Comparative Table
+
+```{r all-subsets-compute}
+sigma2_full <- full_sum$sigma^2
+
+# Enumerate all 2^8 = 256 possible predictor subsets (including intercept-only)
+subset_grid <- expand.grid(rep(list(c(0, 1)), length(predictors)))
+colnames(subset_grid) <- predictors
+stopifnot(nrow(subset_grid) == 256)
+
+results_list <- vector("list", nrow(subset_grid))
+
+for (i in seq_len(nrow(subset_grid))) {
+  selected <- predictors[as.logical(unlist(subset_grid[i, ]))]
+  k <- length(selected)
+  p <- k + 1
+  K <- k + 2
+
+  if (k == 0) {
+    form_str  <- "Strength ~ 1"
+    pred_str  <- "(Intercept only)"
+    short_str <- "(Intercept)"
+  } else {
+    form_str  <- paste("Strength ~", paste(selected, collapse = " + "))
+    pred_str  <- paste(selected, collapse = ", ")
+    short_str <- paste(pred_abbr[selected], collapse = ", ")
+  }
+
+  fit   <- lm(as.formula(form_str), data = train_data)
+  s_fit <- summary(fit)
+  rss   <- sum(residuals(fit)^2)
+
+  aic_val  <- AIC(fit)
+  aicc_val <- aic_val + (2 * K * (K + 1)) / (n_train - K - 1)
+  bic_val  <- BIC(fit)
+  cp_val   <- (rss / sigma2_full) - (n_train - 2 * p)
+
+  results_list[[i]] <- data.frame(
+    Model_ID   = i,
+    Size_k     = k,
+    p_param    = p,
+    Predictors = pred_str,
+    Pred_Short = short_str,
+    Formula    = form_str,
+    RSS        = rss,
+    R2         = s_fit$r.squared,
+    Adj_R2     = s_fit$adj.r.squared,
+    Cp         = cp_val,
+    Cp_minus_p = cp_val - p,
+    AIC        = aic_val,
+    AICc       = aicc_val,
+    BIC        = bic_val,
+    stringsAsFactors = FALSE
+  )
+}
+
+all_models <- bind_rows(results_list) %>%
+  mutate(Delta_BIC = BIC - min(BIC)) %>%
+  arrange(BIC)
+
+# Preferred candidate model under each selection criterion
+best_adjr2 <- all_models %>% slice_max(Adj_R2, n = 1, with_ties = FALSE)
+best_cp    <- all_models %>% slice_min(Cp, n = 1, with_ties = FALSE)
+best_aic   <- all_models %>% slice_min(AIC, n = 1, with_ties = FALSE)
+best_aicc  <- all_models %>% slice_min(AICc, n = 1, with_ties = FALSE)
+best_bic   <- all_models %>% slice_min(BIC, n = 1, with_ties = FALSE)
+
+n_unique_winners <- length(unique(c(
+  best_adjr2$Model_ID, best_cp$Model_ID,
+  best_aic$Model_ID, best_aicc$Model_ID, best_bic$Model_ID
+)))
+
+criteria_comp <- bind_rows(
+  best_adjr2 %>% mutate(Criterion = "Adjusted R^2", Direction = "Maximize"),
+  best_cp    %>% mutate(Criterion = "Mallows' Cp",  Direction = "Minimize"),
+  best_aic   %>% mutate(Criterion = "AIC",          Direction = "Minimize"),
+  best_aicc  %>% mutate(Criterion = "AICc",         Direction = "Minimize"),
+  best_bic   %>% mutate(Criterion = "BIC",          Direction = "Minimize")
+) %>%
+  select(Criterion, Direction, Size_k, Adj_R2, Cp, AIC, AICc, BIC, Pred_Short)
+
+knitr::kable(
+  criteria_comp,
+  digits = 3,
+  booktabs = TRUE,
+  row.names = FALSE,
+  align = c("l", "l", "c", "r", "r", "r", "r", "r", "l"),
+  col.names = c("Criterion", "Goal", "k", "Adj. R2", "Cp", "AIC", "AICc", "BIC", "Selected Predictors"),
+  caption = "Comparison of Preferred Candidate Models Across Five Selection Criteria (Training Subsample)"
+)
+```
+
+*Predictor abbreviations used in wide tables:* `Cem` = Cement, `Slag` = Blast Furnace Slag, `FA` = Fly Ash, `Wat` = Water, `SP` = Superplasticizer, `CA` = Coarse Aggregate, `FAg` = Fine Aggregate, `Age` = Age.
+
+## Agreement Across Criteria and Pitfalls of $R^2$ and Individual $p$-Values
+
+- **Agreement and Divergence Across Criteria:** Across the five criteria, **`r n_unique_winners`** distinct candidate specification(s) are favored: Adjusted $R^2$ selects $k = `r best_adjr2$Size_k`$ (`r best_adjr2$Predictors`), Mallows' $C_p$ selects $k = `r best_cp$Size_k`$ (`r best_cp$Predictors`, with $C_p = `r sprintf("%.2f", best_cp$Cp)`$ vs. $p = `r best_cp$p_param`$), AIC selects $k = `r best_aic$Size_k`$ (`r best_aic$Predictors`), $\text{AIC}_c$ selects $k = `r best_aicc$Size_k`$ (`r best_aicc$Predictors`), and BIC selects $k = `r best_bic$Size_k`$ (`r best_bic$Predictors`). Because $n = 515$ is moderately large, AIC, $\text{AIC}_c$, and Mallows' $C_p$ impose nearly equivalent penalties ($\approx 2$ per parameter) and tend to agree closely; Adjusted $R^2$ applies the lightest penalty, whereas BIC's heavier penalty ($\ln(515) \approx 6.24$) favors greater parsimony.
+- **Why Selecting Solely on $R^2$ Is Misleading:** Ordinary $R^2 = 1 - \text{RSS}/\text{TSS}$ is monotonically non-decreasing as predictors are added---even pure random noise cannot lower $R^2$. Maximizing $R^2$ therefore always chooses the full model ($k = 8$), inflating parameter variance and risking overfitting.
+- **Why Selecting Solely on Individual $p$-Values Is Misleading:**
+  1. *Compositional Multicollinearity:* Because mixture components sum toward a fixed $1\text{ m}^3$ volume, correlated predictors inflate OLS standard errors, causing genuinely important predictors to appear individually non-significant in marginal $t$-tests.
+  2. *Multiple Testing and Post-Selection Bias:* Repeatedly dropping predictors with $p > 0.05$ inflates Type I error rates and invalidates subsequent $t$-statistics and $p$-values.
+  3. *Arbitrary Thresholds:* A binary $0.05$ cutoff ignores joint predictive contribution and hides uncertainty across competing specifications.
+
+# All-Subsets Regression and BIC Selection
+
+## Best-Performing Model by Model Size ($k = 0$ to $8$)
+
+Exhaustively evaluating all $2^8 = 256$ subsets (including the intercept-only model $k = 0$) identifies the lowest-BIC model at each model size $k$ and yields each candidate's BIC difference relative to the global minimum:
+
+$$\Delta \text{BIC}_j = \text{BIC}_j - \text{BIC}_{\min}.$$
+
+```{r best-by-size}
+best_by_size <- all_models %>%
+  group_by(Size_k) %>%
+  slice_min(BIC, n = 1, with_ties = FALSE) %>%
+  ungroup() %>%
+  arrange(Size_k)
+
+knitr::kable(
+  best_by_size %>% select(Size_k, Pred_Short, R2, Adj_R2, Cp, BIC, Delta_BIC),
+  digits = 3,
+  booktabs = TRUE,
+  row.names = FALSE,
+  align = c("c", "l", "r", "r", "r", "r", "r"),
+  col.names = c("Size (k)", "Best Predictors", "R2", "Adj. R2", "Cp", "BIC", "Delta BIC"),
+  caption = "Best-Performing Model (Lowest BIC) for Each Model Size (k = 0 to 8)"
+)
+```
+
+```{r bic-by-size-plot, fig.width=7.5, fig.height=4.2, fig.cap="Minimum BIC Achieved Across Model Sizes k = 0 to 8 (All-Subsets Regression)"}
+ggplot(best_by_size, aes(x = Size_k, y = BIC)) +
+  geom_line(color = "#2c7bb6", linewidth = 1) +
+  geom_point(size = 3, color = "#2c7bb6") +
+  geom_point(
+    data = best_by_size %>% slice_min(BIC, n = 1),
+    aes(x = Size_k, y = BIC), color = "#d7191c", size = 4.5
+  ) +
+  scale_x_continuous(breaks = 0:8) +
+  theme_minimal() +
+  labs(
+    title = "Best BIC Across Model Sizes (All-Subsets Regression)",
+    subtitle = "Red point denotes the global minimum BIC model",
+    x = "Model Size (Number of Predictors, k)",
+    y = "BIC"
+  )
+```
+
+## Leading Candidate Models and Competing Models ($\Delta \text{BIC} \le 2$)
+
+```{r leading-bic-models}
+competing_bic2 <- all_models %>% filter(Delta_BIC <= 2)
+occam_models   <- all_models %>% filter(Delta_BIC <= 6)
+
+top_n_show <- max(10, nrow(occam_models))
+top_table  <- all_models %>%
+  slice_head(n = top_n_show) %>%
+  mutate(
+    Support = case_when(
+      Delta_BIC == 0 ~ "Best BIC",
+      Delta_BIC <= 2 ~ "Competing (<= 2)",
+      Delta_BIC <= 6 ~ "Occam's Window (<= 6)",
+      TRUE           ~ "Weak (> 6)"
+    )
+  ) %>%
+  select(Size_k, Pred_Short, Adj_R2, BIC, Delta_BIC, Support)
+
+knitr::kable(
+  top_table,
+  digits = 3,
+  booktabs = TRUE,
+  row.names = FALSE,
+  align = c("c", "l", "r", "r", "r", "l"),
+  col.names = c("k", "Selected Predictors", "Adj. R2", "BIC", "Delta BIC", "Evidence Tier"),
+  caption = "Leading Candidate Models Ranked by BIC (Training Subsample)"
+)
+```
+
+```{r predictor-consistency}
+# Exact indicator-based predictor inclusion counts across competitive subsets
+grid_d2 <- subset_grid[competing_bic2$Model_ID, , drop = FALSE]
+grid_d6 <- subset_grid[occam_models$Model_ID, , drop = FALSE]
+
+pred_freq <- data.frame(
+  Predictor    = predictors,
+  Count_Delta2 = colSums(grid_d2),
+  Pct_Delta2   = 100 * colMeans(grid_d2),
+  Count_Delta6 = colSums(grid_d6),
+  Pct_Delta6   = 100 * colMeans(grid_d6),
+  row.names    = NULL
+)
+
+core_d2_preds <- pred_freq$Predictor[pred_freq$Pct_Delta2 == 100]
+core_d6_preds <- pred_freq$Predictor[pred_freq$Pct_Delta6 == 100]
+
+knitr::kable(
+  pred_freq,
+  digits = 1,
+  booktabs = TRUE,
+  row.names = FALSE,
+  align = c("l", "c", "r", "c", "r"),
+  col.names = c(
+    "Predictor",
+    "Count (Delta BIC <= 2)", "% (<= 2)",
+    "Count (Delta BIC <= 6)", "% (<= 6)"
+  ),
+  caption = "Consistency of Explanatory Variables Across Competitive BIC Models"
+)
+```
+
+The global minimum BIC across all 256 subsets is **$\text{BIC}_{\min} = `r sprintf("%.3f", best_bic$BIC)`$**, achieved by the $k = `r best_bic$Size_k`$ model containing **`r best_bic$Predictors`**. Exactly **`r nrow(competing_bic2)`** candidate model(s) satisfy $\Delta \text{BIC} \le 2$, and **`r nrow(occam_models)`** candidate model(s) fall within Occam's Window ($\Delta \text{BIC} \le 6$).
+
+- **Implications of Similar BIC Values:** `r ifelse(nrow(competing_bic2) > 1, paste0("Because ", nrow(competing_bic2), " models fall within $\\Delta \\text{BIC} \\le 2$, the data provide nearly indistinguishable support across closely related specifications."), "Although only the top-ranked model lies within $\\Delta \\text{BIC} \\le 2$, competing models still receive non-negligible posterior support within Occam's Window ($\\Delta \\text{BIC} \\le 6$).")` Treating a single minimum-BIC model as known with certainty ignores **model selection uncertainty**, understates parameter uncertainty, and can yield fragile conclusions under resampling.
+- **Consistent Explanatory Variables:** As shown in the predictor consistency table above, **`r paste(core_d6_preds, collapse = ", ")`** appear in 100% of models within Occam's Window ($\Delta \text{BIC} \le 6$), establishing them as the stable core predictors of concrete compressive strength, while predictors with lower inclusion rates reflect borderline marginal contributions.
+
+# Bayesian Model Averaging
+
+## Occam's Window ($\Delta \text{BIC} \le 6$) and Posterior Model Weights
+
+Applying the symmetric Occam's Window criterion retains all models in $\mathcal{A} = \{j : \Delta \text{BIC}_j \le 6\}$. Approximate posterior model weights are computed as:
+
+$$p_j = \frac{\exp(-0.5 \, \Delta \text{BIC}_j)}{\sum_{r \in \mathcal{A}} \exp(-0.5 \, \Delta \text{BIC}_r)}.$$
+
+For each parameter $\beta_m$, the Posterior Inclusion Probability (PIP), unconditional BMA estimate, and BMA posterior standard error (combining within-model sampling variance and between-model variance) are:
+
+$$\text{PIP}_m = \sum_{j \in \mathcal{A}} p_j \, \mathbf{1}(m \in M_j), \qquad \hat{\beta}_{m,\text{BMA}} = \sum_{j \in \mathcal{A}} p_j \hat{\beta}_{m,j}, \qquad \text{SE}_{\text{BMA}}(\beta_m) = \sqrt{\sum_{j \in \mathcal{A}} p_j \left[\widehat{\text{Var}}(\hat{\beta}_{m,j}) + (\hat{\beta}_{m,j} - \hat{\beta}_{m,\text{BMA}})^2\right]}$$
+
+where $\hat{\beta}_{m,j} = 0$ and $\widehat{\text{Var}}(\hat{\beta}_{m,j}) = 0$ whenever predictor $m$ is omitted from model $M_j$.
+
+```{r bma-weights-and-pip}
+bma_models <- occam_models %>%
+  mutate(
+    Raw_Weight  = exp(-0.5 * Delta_BIC),
+    Post_Weight = Raw_Weight / sum(Raw_Weight)
+  )
+
+knitr::kable(
+  bma_models %>% select(Size_k, Pred_Short, BIC, Delta_BIC, Post_Weight),
+  digits = 4,
+  booktabs = TRUE,
+  row.names = FALSE,
+  align = c("c", "l", "r", "r", "r"),
+  col.names = c("k", "Predictors", "BIC", "Delta BIC", "Posterior Weight (p_j)"),
+  caption = "Retained Models in Occam's Window (Delta BIC <= 6) and Posterior Model Weights"
+)
+
+# Fit each retained model to extract estimates, variances, and predictions
+n_bma     <- nrow(bma_models)
+all_terms <- c("(Intercept)", predictors)
+
+coef_mat <- matrix(0, nrow = n_bma, ncol = length(all_terms), dimnames = list(NULL, all_terms))
+var_mat  <- matrix(0, nrow = n_bma, ncol = length(all_terms), dimnames = list(NULL, all_terms))
+inc_mat  <- matrix(0, nrow = n_bma, ncol = length(all_terms), dimnames = list(NULL, all_terms))
+pred_mat <- matrix(0, nrow = n_train, ncol = n_bma)
+
+for (j in seq_len(n_bma)) {
+  fit_j   <- lm(as.formula(bma_models$Formula[j]), data = train_data)
+  s_j     <- summary(fit_j)$coefficients
+  terms_j <- rownames(s_j)
+
+  coef_mat[j, terms_j] <- s_j[, "Estimate"]
+  var_mat[j, terms_j]  <- s_j[, "Std. Error"]^2
+  inc_mat[j, terms_j]  <- 1
+  pred_mat[, j]        <- predict(fit_j, newdata = train_data)
+}
+
+w             <- bma_models$Post_Weight
+pip           <- as.numeric(crossprod(w, inc_mat))
+bma_beta      <- as.numeric(crossprod(w, coef_mat))
+bma_var       <- sapply(seq_along(all_terms), function(m) {
+  sum(w * (var_mat[, m] + (coef_mat[, m] - bma_beta[m])^2))
+})
+bma_se        <- sqrt(bma_var)
+bma_cond_beta <- ifelse(pip > 0, bma_beta / pip, 0)
+
+# Best single BIC model coefficients for direct comparison
+best_bic_fit   <- lm(as.formula(best_bic$Formula), data = train_data)
+best_bic_coefs <- setNames(rep(0, length(all_terms)), all_terms)
+best_bic_coefs[names(coef(best_bic_fit))] <- coef(best_bic_fit)
+
+bma_summary <- data.frame(
+  Term              = all_terms,
+  PIP               = pip,
+  BMA_Estimate      = bma_beta,
+  BMA_SE            = bma_se,
+  Cond_Estimate     = bma_cond_beta,
+  Best_BIC_Estimate = as.numeric(best_bic_coefs)
+)
+
+knitr::kable(
+  bma_summary,
+  digits = 4,
+  booktabs = TRUE,
+  row.names = FALSE,
+  align = c("l", "r", "r", "r", "r", "r"),
+  col.names = c("Term", "PIP", "BMA Est.", "BMA SE", "Cond. Est.", "Best BIC Est."),
+  caption = "Posterior Inclusion Probabilities (PIP) and BMA Estimates vs. Best BIC Model"
+)
+```
+
+```{r pip-plot, fig.width=7.5, fig.height=4.2, fig.cap="Posterior Inclusion Probabilities (PIP) Under BIC-Based Bayesian Model Averaging"}
+pip_plot_df <- bma_summary %>%
+  filter(Term != "(Intercept)") %>%
+  arrange(PIP) %>%
+  mutate(Term = factor(Term, levels = Term))
+
+ggplot(pip_plot_df, aes(x = Term, y = PIP)) +
+  geom_col(fill = "#2c7bb6", width = 0.65) +
+  geom_hline(yintercept = 0.5, linetype = "dashed", color = "#d7191c") +
+  geom_text(aes(label = sprintf("%.3f", PIP)), hjust = -0.15, size = 3.2) +
+  coord_flip() +
+  ylim(0, 1.12) +
+  theme_minimal() +
+  labs(
+    title = "Posterior Inclusion Probabilities (PIP) of Predictors",
+    subtitle = "Dashed line marks PIP = 0.50 (median probability model threshold)",
+    x = NULL,
+    y = "Posterior Inclusion Probability (PIP)"
+  )
+```
+
+## Comparison of BMA Predictions vs. Single Best BIC Model
+
+```{r bma-vs-bestbic, fig.width=6.5, fig.height=4.4, fig.cap="Comparison of BMA Predictions and Single Best BIC Model Predictions (Training Subsample)"}
+bma_pred      <- as.numeric(pred_mat %*% w)
+best_bic_pred <- predict(best_bic_fit, newdata = train_data)
+pred_diff     <- bma_pred - best_bic_pred
+
+pred_comp <- data.frame(
+  Metric = c(
+    "Training RMSE -- Single Best BIC Model (MPa)",
+    "Training RMSE -- BMA (MPa)",
+    "Correlation between BMA & Best BIC Predictions",
+    "Mean Absolute Difference |BMA - Best BIC| (MPa)",
+    "Maximum Absolute Difference |BMA - Best BIC| (MPa)"
+  ),
+  Value = c(
+    sqrt(mean((train_data$Strength - best_bic_pred)^2)),
+    sqrt(mean((train_data$Strength - bma_pred)^2)),
+    cor(bma_pred, best_bic_pred),
+    mean(abs(pred_diff)),
+    max(abs(pred_diff))
+  )
+)
+
+knitr::kable(
+  pred_comp,
+  digits = 4,
+  booktabs = TRUE,
+  row.names = FALSE,
+  align = c("l", "r"),
+  col.names = c("Prediction Comparison Metric", "Value"),
+  caption = "Comparison of Training-Set Predictions: BMA vs. Single Best BIC Model"
+)
+
+ggplot(data.frame(Best_BIC = best_bic_pred, BMA = bma_pred), aes(x = Best_BIC, y = BMA)) +
+  geom_point(alpha = 0.55, color = "#2c7bb6") +
+  geom_abline(slope = 1, intercept = 0, linetype = "dashed", color = "#d7191c", linewidth = 0.9) +
+  theme_minimal() +
+  labs(
+    title = "BMA Predictions vs. Single Best BIC Model Predictions",
+    x = "Single Best BIC Predicted Strength (MPa)",
+    y = "BMA Predicted Strength (MPa)"
+  )
+```
+
+**Interpretation:** Bayesian Model Averaging explicitly incorporates **model uncertainty** by weighting all `r n_bma` specifications in Occam's Window ($\Delta \text{BIC} \le 6$) according to their posterior probabilities $p_j$. The top BIC model receives posterior weight $p_1 = `r sprintf("%.4f", bma_models$Post_Weight[1])`$, meaning the remaining `r sprintf("%.1f%%", 100 * (1 - bma_models$Post_Weight[1]))` of posterior mass is distributed across competing models. Predictors with $\text{PIP} \approx 1.00$ retain virtually identical marginal effects across BMA and the single best BIC model, while predictors with intermediate PIPs are smoothly shrunk toward zero in the unconditional BMA estimate and carry wider BMA standard errors that combine within-model and between-model variance. BMA and single best BIC predictions remain closely aligned ($r = `r sprintf("%.4f", cor(bma_pred, best_bic_pred))`$; mean absolute difference $= `r sprintf("%.4f", mean(abs(pred_diff)))`\text{ MPa}$).
+
+# Cross-Validation and Predictive Model Comparison
+
+All cross-validation computations below are executed **strictly on the training subsample ($n_{\text{train}} = 515$)** so that the reserved validation subsample remains completely untouched.
+
+We compare the leading candidate models (all models in Occam's Window $\Delta \text{BIC} \le 6$, plus the preferred models under AIC, $\text{AIC}_c$, Mallows' $C_p$, Adjusted $R^2$, and the Full model) using three predictive metrics:
+
+1. **Exact Leave-One-Out Cross-Validation (LOOCV / $\text{PRESS}/n$):** Using the diagonal elements $h_{ii}$ of the hat matrix $H = X(X^\top X)^{-1}X^\top$,
+   $$\text{PRESS} = \sum_{i=1}^{n} \left( \frac{e_i}{1 - h_{ii}} \right)^2, \qquad \text{LOOCV MSE} = \frac{\text{PRESS}}{n}.$$
+2. **10-Fold Cross-Validation MSE:** Partitioning the training subsample into 10 folds (`set.seed(1205)`).
+3. **Generalized Cross-Validation (GCV):**
+   $$\text{GCV} = \frac{\text{RSS}/n}{(1 - p/n)^2}, \qquad p = k + 1.$$
+
+```{r cross-validation}
+lead_ids <- unique(c(
+  occam_models$Model_ID,
+  best_aic$Model_ID,
+  best_aicc$Model_ID,
+  best_cp$Model_ID,
+  best_adjr2$Model_ID,
+  all_models$Model_ID[all_models$Size_k == 8]
+))
+
+lead_models <- all_models %>%
+  filter(Model_ID %in% lead_ids) %>%
+  arrange(BIC)
+
+# Deterministic 10-fold partition strictly on the training subsample
+set.seed(1205)
+K_folds <- 10
+fold_id <- sample(rep(seq_len(K_folds), length.out = n_train))
+
+cv_results <- vector("list", nrow(lead_models))
+
+for (i in seq_len(nrow(lead_models))) {
+  form_i <- as.formula(lead_models$Formula[i])
+  fit_i  <- lm(form_i, data = train_data)
+
+  # Exact LOOCV via PRESS
+  e_i       <- residuals(fit_i)
+  h_i       <- hatvalues(fit_i)
+  press_i   <- sum((e_i / (1 - h_i))^2)
+  loocv_mse <- press_i / n_train
+
+  # Generalized Cross-Validation (GCV)
+  p_i   <- lead_models$Size_k[i] + 1
+  rss_i <- sum(e_i^2)
+  gcv_i <- (rss_i / n_train) / (1 - p_i / n_train)^2
+
+  # 10-Fold Cross-Validation
+  fold_sq_err <- numeric(n_train)
+  for (f in seq_len(K_folds)) {
+    tr_f    <- train_data[fold_id != f, ]
+    te_f    <- train_data[fold_id == f, ]
+    fit_f   <- lm(form_i, data = tr_f)
+    preds_f <- predict(fit_f, newdata = te_f)
+    fold_sq_err[fold_id == f] <- (te_f$Strength - preds_f)^2
+  }
+  cv10_mse <- mean(fold_sq_err)
+
+  cv_results[[i]] <- data.frame(
+    Size_k     = lead_models$Size_k[i],
+    Pred_Short = lead_models$Pred_Short[i],
+    Predictors = lead_models$Predictors[i],
+    BIC        = lead_models$BIC[i],
+    LOOCV_MSE  = loocv_mse,
+    LOOCV_RMSE = sqrt(loocv_mse),
+    CV10_MSE   = cv10_mse,
+    GCV        = gcv_i,
+    stringsAsFactors = FALSE
+  )
+}
+
+cv_table <- bind_rows(cv_results) %>%
+  arrange(LOOCV_MSE)
+
+best_cv_model <- cv_table %>% slice_min(LOOCV_MSE, n = 1, with_ties = FALSE)
+bic_cv_row    <- cv_table %>% slice_min(BIC, n = 1, with_ties = FALSE)
+
+knitr::kable(
+  cv_table %>% select(Size_k, Pred_Short, BIC, LOOCV_MSE, LOOCV_RMSE, CV10_MSE, GCV),
+  digits = 3,
+  booktabs = TRUE,
+  row.names = FALSE,
+  align = c("c", "l", "r", "r", "r", "r", "r"),
+  col.names = c("k", "Predictors", "BIC", "PRESS/n", "LOOCV RMSE", "10-Fold MSE", "GCV"),
+  caption = "Predictive Performance of Leading Candidate Models on Training Subsample (Sorted by PRESS/n)"
+)
+```
+
+```{r cv-plot, fig.width=7.5, fig.height=4.4, fig.cap="Comparison of LOOCV (PRESS/n), 10-Fold CV MSE, and GCV Across Leading Models"}
+cv_long <- cv_table %>%
+  mutate(Model_Label = make.unique(paste0("k=", Size_k, " (BIC=", round(BIC, 1), ")"))) %>%
+  select(Model_Label, LOOCV_MSE, CV10_MSE, GCV) %>%
+  pivot_longer(-Model_Label, names_to = "Metric", values_to = "Error")
+
+ggplot(cv_long, aes(x = reorder(Model_Label, Error), y = Error, color = Metric, group = Metric)) +
+  geom_point(size = 2.8) +
+  geom_line(linewidth = 0.7) +
+  coord_flip() +
+  theme_minimal() +
+  labs(
+    title = "Cross-Validation and GCV Prediction Error Across Leading Models",
+    x = "Candidate Model",
+    y = "Estimated Prediction MSE"
+  )
+```
+
+**Predictive Comparison and Why Lowest BIC Differs from Lowest CV Error:**
+
+- **Most Favorable Predictive Model:** On the training subsample, the lowest exact LOOCV error ($\text{PRESS}/n = `r sprintf("%.3f", best_cv_model$LOOCV_MSE)`$, $\text{LOOCV RMSE} = `r sprintf("%.3f", best_cv_model$LOOCV_RMSE)`\text{ MPa}$, $\text{GCV} = `r sprintf("%.3f", best_cv_model$GCV)`$) is achieved by the $k = `r best_cv_model$Size_k`$ model (**`r best_cv_model$Predictors`**). For comparison, the minimum-BIC model ($k = `r bic_cv_row$Size_k`$) achieves $\text{PRESS}/n = `r sprintf("%.3f", bic_cv_row$LOOCV_MSE)`$ ($\text{LOOCV RMSE} = `r sprintf("%.3f", bic_cv_row$LOOCV_RMSE)`\text{ MPa}$).
+- **Why Lowest BIC Does Not Necessarily Minimize CV Error:** BIC and cross-validation optimize different statistical targets. **BIC** targets *model selection consistency* (recovering the true parsimonious data-generating model as $n \to \infty$) by imposing a strict complexity penalty of $\ln(n) \approx 6.24$ per parameter, dropping weak predictors that do not clear that threshold. By contrast, **LOOCV and GCV** target *predictive efficiency* (minimizing out-of-sample MSE) and are asymptotically equivalent to **AIC**, which imposes a milder penalty of approximately $2$ per parameter. Retaining a predictor with a modest non-zero signal can slightly reduce cross-validated prediction error even when BIC prefers a smaller model.
+
+# Sample-Splitting Model Validation and Overall Conclusions
+
+## Locking the Selected Model Specification
+
+Following the sample-splitting protocol, we **finalize and lock** our selected regression specification strictly from the exploratory training analysis (Sections 1--5) before examining any results from the validation subsample:
+
+> **Locked Final Model:** We lock the **minimum-BIC model** selected on the training subsample, containing $k = `r best_bic$Size_k`$ predictors (**`r best_bic$Predictors`**). It achieves the global minimum BIC, retains every predictor with decisive Posterior Inclusion Probability, omits weakly supported collinear terms, and achieves LOOCV, 10-Fold CV, and GCV prediction errors closely matching the best predictive specifications.
+
+*(Strict Protocol: The validation subsample was never used during model exploration or selection, and the locked specification is not modified after examining the validation results.)*
+
+## Confirmatory Refit on the Untouched Validation Subsample
+
+```{r validation-refit}
+locked_formula <- as.formula(best_bic$Formula)
+
+# Refit locked specification once on the untouched validation subsample (n_val = 515)
+val_model <- lm(locked_formula, data = val_data)
+val_sum   <- summary(val_model)
+val_coef  <- coef(val_sum)
+val_ci    <- confint(val_model, level = 0.95)
+f_val     <- val_sum$fstatistic
+p_val     <- pf(f_val[1], f_val[2], f_val[3], lower.tail = FALSE)
+
+val_pred_rows    <- val_coef[-1, , drop = FALSE]
+val_sig_preds    <- rownames(val_pred_rows)[val_pred_rows[, 4] < 0.05]
+val_nonsig_preds <- rownames(val_pred_rows)[val_pred_rows[, 4] >= 0.05]
+
+val_table <- data.frame(
+  Term      = rownames(val_coef),
+  Estimate  = round(val_coef[, 1], 4),
+  Std_Error = round(val_coef[, 2], 4),
+  CI_Lower  = round(val_ci[, 1], 4),
+  CI_Upper  = round(val_ci[, 2], 4),
+  t_value   = round(val_coef[, 3], 3),
+  p_value   = fmt_p(val_coef[, 4])
+)
+
+knitr::kable(
+  val_table,
+  booktabs = TRUE,
+  row.names = FALSE,
+  align = c("l", "r", "r", "r", "r", "r", "r"),
+  col.names = c("Term", "Estimate", "Std. Error", "95% CI Low", "95% CI High", "t-value", "p-value"),
+  caption = "Confirmatory OLS Results for the Locked Model on the Validation Subsample (n = 515)"
+)
+
+val_fit_tbl <- data.frame(
+  Metric = c(
+    "Validation Multiple R-squared",
+    "Validation Adjusted R-squared",
+    "Validation Residual Standard Error (MPa)",
+    "Validation Overall F-statistic",
+    "Validation Overall F p-value"
+  ),
+  Value = c(
+    sprintf("%.4f", val_sum$r.squared),
+    sprintf("%.4f", val_sum$adj.r.squared),
+    sprintf("%.4f", val_sum$sigma),
+    sprintf("%.2f (df1 = %d, df2 = %d)", f_val[1], f_val[2], f_val[3]),
+    fmt_p(p_val)
+  )
+)
+
+knitr::kable(
+  val_fit_tbl,
+  booktabs = TRUE,
+  row.names = FALSE,
+  align = c("l", "r"),
+  col.names = c("Confirmatory Fit Metric", "Value"),
+  caption = "Overall Fit Summary of the Locked Model on the Validation Subsample"
+)
+```
+
+In the confirmatory refit on the untouched validation subsample ($n = `r n_val`$), **`r paste(val_sig_preds, collapse = ", ")`** remain statistically significant at $\alpha = 0.05$ (`r ifelse(length(val_nonsig_preds) == 0, "every locked predictor is confirmed significant", paste0("while ", paste(val_nonsig_preds, collapse = ", "), " is/are not individually significant at 0.05; per confirmatory protocol, the locked model is retained without post-hoc modification"))`). Each slope represents the estimated **marginal effect** (expected change in compressive strength in MPa per 1-unit increase in that predictor, holding all other included predictors constant).
+
+## Parameter Stability, Out-of-Sample Accuracy, and Residual Diagnostics
+
+```{r train-vs-val-comparison}
+train_locked_fit <- lm(locked_formula, data = train_data)
+tr_coef          <- coef(summary(train_locked_fit))
+
+comp_df <- data.frame(
+  Term      = rownames(tr_coef),
+  Train_Est = round(tr_coef[, 1], 4),
+  Train_SE  = round(tr_coef[, 2], 4),
+  Val_Est   = round(val_coef[, 1], 4),
+  Val_SE    = round(val_coef[, 2], 4),
+  Diff      = round(val_coef[, 1] - tr_coef[, 1], 4),
+  Val_p     = fmt_p(val_coef[, 4])
+)
+
+knitr::kable(
+  comp_df,
+  booktabs = TRUE,
+  row.names = FALSE,
+  align = c("l", "r", "r", "r", "r", "r", "r"),
+  col.names = c("Term", "Train Est.", "Train SE", "Val Est.", "Val SE", "Difference", "Val p-value"),
+  caption = "Stability of Coefficient Estimates Between Training and Validation Subsamples"
+)
+
+# True out-of-sample predictive accuracy (training-fitted model applied to validation data)
+val_preds <- predict(train_locked_fit, newdata = val_data)
+oos_rmse  <- sqrt(mean((val_data$Strength - val_preds)^2))
+oos_mae   <- mean(abs(val_data$Strength - val_preds))
+oos_r2    <- 1 - sum((val_data$Strength - val_preds)^2) /
+  sum((val_data$Strength - mean(val_data$Strength))^2)
+
+oos_tbl <- data.frame(
+  Metric = c(
+    "Out-of-Sample Validation RMSE (MPa)",
+    "Out-of-Sample Validation MAE (MPa)",
+    "Out-of-Sample Validation R-squared"
+  ),
+  Value = c(
+    sprintf("%.4f", oos_rmse),
+    sprintf("%.4f", oos_mae),
+    sprintf("%.4f", oos_r2)
+  )
+)
+
+knitr::kable(
+  oos_tbl,
+  booktabs = TRUE,
+  row.names = FALSE,
+  align = c("l", "r"),
+  col.names = c("Out-of-Sample Predictive Metric", "Value"),
+  caption = "Out-of-Sample Predictive Performance on the Reserved Validation Subsample"
+)
+```
+
+```{r validation-diagnostics, fig.width=7.5, fig.height=3.4, fig.cap="Validation Diagnostics: Observed vs. Predicted, Residuals vs. Fitted (with LOESS Curve), and Normal Q-Q Plot"}
+par(mfrow = c(1, 3), mar = c(4.0, 4.0, 2.5, 0.8))
+
+# Panel 1: Observed vs. Predicted (Out-of-sample)
+plot(
+  val_preds, val_data$Strength,
+  pch = 19, cex = 0.65, col = adjustcolor("#2c7bb6", alpha.f = 0.5),
+  xlab = "Predicted Strength (MPa)",
+  ylab = "Observed Strength (MPa)",
+  main = "Observed vs. Predicted"
+)
+abline(0, 1, col = "#d7191c", lwd = 2, lty = 2)
+
+# Panel 2: Residuals vs. Fitted with LOESS smoother
+val_fit_vals <- fitted(val_model)
+val_resids   <- residuals(val_model)
+plot(
+  val_fit_vals, val_resids,
+  pch = 19, cex = 0.65, col = adjustcolor("#2c7bb6", alpha.f = 0.5),
+  xlab = "Fitted Values (MPa)",
+  ylab = "Residuals (MPa)",
+  main = "Residuals vs. Fitted"
+)
+abline(h = 0, col = "#d7191c", lwd = 1.5, lty = 2)
+lines(lowess(val_fit_vals, val_resids), col = "#1b9e77", lwd = 2)
+
+# Panel 3: Normal Q-Q plot
+qqnorm(
+  val_resids,
+  pch = 19, cex = 0.65, col = adjustcolor("#2c7bb6", alpha.f = 0.5),
+  main = "Normal Q-Q Plot"
+)
+qqline(val_resids, col = "#d7191c", lwd = 1.8)
+
+par(mfrow = c(1, 1))
+```
+
+**Diagnostic Assessment and Implications for Inference:** While the locked model generalizes well out of sample ($\text{RMSE} = `r sprintf("%.4f", oos_rmse)`\text{ MPa}$, $R^2_{\text{OOS}} = `r sprintf("%.4f", oos_r2)`$), the validation residual plots should be interpreted candidly. The residuals-versus-fitted plot (green LOESS curve) reveals mild remaining curvature and modest spread variation across fitted values—consistent with the nonlinear curing-age pattern observed in Section 1—along with slight tail deviations in the Q-Q plot. Although large-sample OLS estimates remain reasonably stable, residual nonlinearity can introduce mild specification bias, and heteroscedasticity can cause classical OLS standard errors, $t$-statistics, $p$-values, and 95% confidence intervals to be somewhat optimistic. Any extreme residuals visible in the plots should not be labeled "influential" without formal leverage and Cook's distance verification.
+
+## Cross-Validation vs. Sample-Splitting Validation
+
+Although both procedures partition the dataset, they serve distinct and complementary roles:
+
+- **Cross-Validation (LOOCV / 10-Fold CV / GCV)** is an *exploratory predictive evaluation* procedure run strictly inside the training subsample. It estimates expected out-of-sample prediction error across competing candidate models, but because the same training observations are reused to search across 256 models, standard errors, confidence intervals, and $p$-values from the training data remain distorted by **post-selection inference bias**.
+- **Sample-Splitting Validation** is a *confirmatory inference* safeguard. By locking the model specification strictly from the training subsample and refitting it once on an independent, untouched validation subsample, the resulting $t$-statistics, $p$-values, and 95% confidence intervals preserve valid nominal frequentist guarantees free from selection bias.
+
+## Final Recommendation and Conclusion
+
+Synthesizing model fit, parsimony, model uncertainty via Bayesian Model Averaging, cross-validated prediction error, and independent confirmatory validation, we recommend the **locked minimum-BIC specification (`r best_bic$Predictors`)** as the most appropriate **multiple linear regression model** among the 256 main-effect candidates for Concrete Compressive Strength. On the untouched validation subsample ($n = `r n_val`$), the locked model is highly significant overall ($F(`r f_val[2]`, `r f_val[3]`) = `r sprintf("%.2f", f_val[1])`$, $p `r ifelse(p_val < 0.0001, "< 0.0001", paste("=", sprintf("%.4f", p_val)))`$), explains **`r sprintf("%.2f%%", 100 * val_sum$r.squared)`** of the variance ($R^2 = `r sprintf("%.4f", val_sum$r.squared)`$, Adjusted $R^2 = `r sprintf("%.4f", val_sum$adj.r.squared)`$), achieves an out-of-sample RMSE of **`r sprintf("%.4f", oos_rmse)` MPa**, and exhibits stable coefficient signs and magnitudes relative to the training subsample. When predictive precision under residual model uncertainty is prioritized over a single interpretable equation, **BIC-based Bayesian Model Averaging** across Occam's Window ($\Delta \text{BIC} \le 6$) provides a principled complement.
+
+**Qualification and Scope:** This recommendation applies specifically within the class of additive linear main-effect models evaluated in this study. Because concrete compressive strength is physically known to exhibit nonlinear curing-age and water-to-cement ratio effects (as reflected in the mild residual curvature observed above), high-stakes structural mix-design decisions should not rely solely on this linear model without exploring nonlinear extensions (e.g., $\ln(\text{Age})$, interaction terms, or generalized additive models) and conducting further external validation.
+
+# References
+
+- Yeh, I.-C. (1998). Modeling of strength of high-performance concrete using artificial neural networks. *Cement and Concrete Research*, 28(12), 1797--1808.
+- Yeh, I.-C. (1998). *Concrete Compressive Strength* [Dataset]. UCI Machine Learning Repository. `https://doi.org/10.24432/C5PK67`.

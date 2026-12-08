@@ -1,0 +1,4 @@
+"Metric","Value"
+"Out-of-Sample Validation RMSE (MPa)","10.9543"
+"Out-of-Sample Validation MAE (MPa)","8.4023"
+"Out-of-Sample Validation R-squared","0.5580"

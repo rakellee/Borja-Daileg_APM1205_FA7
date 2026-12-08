@@ -1,0 +1,6 @@
+"Metric","Value"
+"Validation Multiple R-squared","0.5908"
+"Validation Adjusted R-squared","0.5868"
+"Validation Residual Standard Error (MPa)","10.6015"
+"Validation Overall F-statistic","146.98 (df1 = 5, df2 = 509)"
+"Validation Overall F p-value","< 0.0001"
