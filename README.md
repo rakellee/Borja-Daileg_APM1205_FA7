@@ -1,5 +1,5 @@
 # APM1205 – Linear Models | Formative Assessment 7 (FA7)
-## Model Selection, Bayesian Model Averaging, and Validation on Concrete Compressive Strength
+## Model Selection, Averaging, and Validation
 
 **Submitted by:**
 - Rachelle Erika D. Borja
