@@ -12,6 +12,24 @@ This repository contains the complete, reproducible statistical analysis for **F
 
 ---
 
+## Repository Structure
+
+```text
+.
+├── Borja-Daileg_LinearModels_FA7.Rmd     # Complete R Markdown source file
+├── Borja-Daileg_LinearModels_FA7.pdf     # Rendered PDF report
+├── Borja-Daileg_LinearModels_FA7.html    # Rendered HTML report
+├── Borja-Daileg_LinearModels_FA7.R       # Standalone R script exporting all tables & figures
+├── data/
+│   └── Concrete_Compressive_Strength_Dataset.xlsx  # Compiled 4-sheet UCI dataset
+├── output/
+│   ├── figures/                          # High-resolution plots (fig1 to fig7 .png)
+│   └── tables/                           # Exported tables (table1 to table17 .csv & .png + all 256 models)
+└── README.md                             # Project overview, methodology, and reproduction guide
+```
+
+---
+
 ## Dataset Source
 
 - **Dataset:** Concrete Compressive Strength Dataset
@@ -55,24 +73,6 @@ This repository contains the complete, reproducible statistical analysis for **F
 | **BMA Posterior Weights & PIPs** | Posterior weights: $0.7677$ ($k=5$), $0.1352$ ($k=6$, `+Superplasticizer`), $0.0971$ ($k=6$, `+FineAgg`). Core 5 predictors all have $\text{PIP} = 1.0000$; BMA vs. Best BIC prediction correlation $r = 1.0000$ (mean abs. diff $= 0.0995\text{ MPa}$) |
 | **Cross-Validation (Training)** | Lowest `PRESS/n` $= 105.464$ (LOOCV RMSE $= 10.270\text{ MPa}$) for $k = 8$, vs. $105.892$ ($10.290\text{ MPa}$) for $k = 5$; 10-Fold CV MSE favors $k = 6$ (`106.003`) and $k = 5$ (`106.028`) over $k = 8$ (`106.148`) |
 | **Confirmatory Validation ($n = 515$)** | Locked $k = 5$ model confirmed significant overall ($F(5, 509) = 146.98$, $p < 0.0001$; $R^2 = 0.5908$, Adj. $R^2 = 0.5868$); all 5 predictors significant ($p < 0.0001$); Out-of-Sample RMSE $= 10.9543\text{ MPa}$, MAE $= 8.4023\text{ MPa}$, $R^2_{\text{OOS}} = 0.5580$ |
-
----
-
-## Repository Structure
-
-```text
-.
-├── Borja-Daileg_LinearModels_FA7.Rmd     # Complete R Markdown source file
-├── Borja-Daileg_LinearModels_FA7.pdf     # Rendered PDF report
-├── Borja-Daileg_LinearModels_FA7.html    # Rendered HTML report
-├── Borja-Daileg_LinearModels_FA7.R       # Standalone R script exporting all tables & figures
-├── data/
-│   └── Concrete_Compressive_Strength_Dataset.xlsx  # Compiled 4-sheet UCI dataset
-├── output/
-│   ├── figures/                          # High-resolution plots (fig1 to fig7 .png)
-│   └── tables/                           # Exported tables (table1 to table17 .csv & .png + all 256 models)
-└── README.md                             # Project overview, methodology, and reproduction guide
-```
 
 ---
 
