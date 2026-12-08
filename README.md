@@ -1,12 +1,8 @@
-# APM1205 – Linear Models | Formative Assessment 7 (FA7)
-## Model Selection, Averaging, and Validation
+# APM1205 Linear Models - Formative Assessment 7 (FA7)
 
-**Submitted by:**
-- Rachelle Erika D. Borja
-- Kristine Arllaine S. Daileg
-
-**Course:** APM1205 – Linear Models (BS Applied Mathematics, Far Eastern University Manila)  
-**Date:** December 8, 2026
+**Authors:** Rachelle Erika D. Borja & Kristine Arllaine S. Daileg  
+**Course:** APM1205 – Linear Models  
+**Assessment:** Formative Assessment 7 — Model Selection, Averaging, and Validation
 
 ---
 
